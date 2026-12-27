@@ -284,10 +284,10 @@ public:
             float quadBottom = ypos + atlas.charHeight * scale;
 
             // Add vertices
-            vertices.push_back({ {quadLeft, quadTop, 0.0f}, {texLeft, texTop}, color });
-            vertices.push_back({ {quadRight, quadTop, 0.0f}, {texRight, texTop}, color });
-            vertices.push_back({ {quadRight, quadBottom, 0.0f}, {texRight, texBottom}, color });
-            vertices.push_back({ {quadLeft, quadBottom, 0.0f}, {texLeft, texBottom}, color });
+            vertices.push_back({ { quadLeft, quadTop, 0.0f },{ texLeft, texTop }, color });
+            vertices.push_back({ { quadRight, quadTop, 0.0f },{ texRight, texTop }, color });
+            vertices.push_back({ { quadRight, quadBottom, 0.0f },{ texRight, texBottom }, color });
+            vertices.push_back({ { quadLeft, quadBottom, 0.0f },{ texLeft, texBottom }, color });
 
             // Add indices
             indices.push_back(indexOffset + 0);
@@ -662,6 +662,7 @@ layout(std430, binding = 6) readonly buffer VoGridCells {
 
 // Uniforms
 uniform mat4 invModelMatrix;
+uniform int collisionIndexOffset;  // Start of this object's index range
 uniform vec3 bgGridMin;
 uniform vec3 bgGridMax;
 uniform ivec3 bgRes;
@@ -731,7 +732,7 @@ void main() {
     // Only set to 1 if we found a voxel, never clear it back to 0
     if (voxelIndex >= 0) {
         backgroundDensities[index] = 1.0;
-        backgroundCollisions[index] = voxelIndex;
+        backgroundCollisions[index] = collisionIndexOffset + voxelIndex;
     }
     // Note: We don't set to 0 here - the buffer is pre-cleared before processing all objects
 }
@@ -2470,7 +2471,7 @@ void initGPUBuffers(std::vector<voxel_object>& objects) {
 
         gridData.gridMin = glm::vec4(v.vo_grid_min.x, v.vo_grid_min.y, v.vo_grid_min.z, v.cell_size);
         gridData.gridMax = glm::vec4(v.vo_grid_max.x, v.vo_grid_max.y, v.vo_grid_max.z, 0.0f);
-        gridData.voxelRes = glm::ivec4(v.voxel_x_res, v.voxel_y_res, v.voxel_z_res, 0);
+        gridData.voxelRes = glm::ivec4(v.grid_x_res, v.grid_y_res, v.grid_z_res, 0);
 
         glGenBuffers(1, &gpuData.gridMinMaxSSBO);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpuData.gridMinMaxSSBO);
@@ -2517,12 +2518,12 @@ void initGPUBuffers(std::vector<voxel_object>& objects) {
 
     // Set up axis VAO (static data)
     std::vector<RenderVertex> axisVertices = {
-        {{0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}}, {{10.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}},
-        {{0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}}, {{0.0f, 10.0f, 0.0f}, {0.0f, 1.0f, 0.0f}},
-        {{0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}}, {{0.0f, 0.0f, 10.0f}, {0.0f, 0.0f, 1.0f}},
-        {{0.0f, 0.0f, 0.0f}, {0.5f, 0.5f, 0.5f}}, {{-10.0f, 0.0f, 0.0f}, {0.5f, 0.5f, 0.5f}},
-        {{0.0f, 0.0f, 0.0f}, {0.5f, 0.5f, 0.5f}}, {{0.0f, -10.0f, 0.0f}, {0.5f, 0.5f, 0.5f}},
-        {{0.0f, 0.0f, 0.0f}, {0.5f, 0.5f, 0.5f}}, {{0.0f, 0.0f, -10.0f}, {0.5f, 0.5f, 0.5f}}
+        { { 0.0f, 0.0f, 0.0f },{ 1.0f, 0.0f, 0.0f } },{ { 10.0f, 0.0f, 0.0f },{ 1.0f, 0.0f, 0.0f } },
+        { { 0.0f, 0.0f, 0.0f },{ 0.0f, 1.0f, 0.0f } },{ { 0.0f, 10.0f, 0.0f },{ 0.0f, 1.0f, 0.0f } },
+        { { 0.0f, 0.0f, 0.0f },{ 0.0f, 0.0f, 1.0f } },{ { 0.0f, 0.0f, 10.0f },{ 0.0f, 0.0f, 1.0f } },
+        { { 0.0f, 0.0f, 0.0f },{ 0.5f, 0.5f, 0.5f } },{ { -10.0f, 0.0f, 0.0f },{ 0.5f, 0.5f, 0.5f } },
+        { { 0.0f, 0.0f, 0.0f },{ 0.5f, 0.5f, 0.5f } },{ { 0.0f, -10.0f, 0.0f },{ 0.5f, 0.5f, 0.5f } },
+        { { 0.0f, 0.0f, 0.0f },{ 0.5f, 0.5f, 0.5f } },{ { 0.0f, 0.0f, -10.0f },{ 0.5f, 0.5f, 0.5f } }
     };
 
     glBindVertexArray(axisVAO);
@@ -3435,16 +3436,15 @@ glm::vec3 screenToWorld(int mouseX, int mouseY, float depth) {
 void get_background_points_GPU(std::vector<voxel_object>& objects) {
     if (!gpuInitialized) return;
 
-    size_t gridSize = x_res * y_res * z_res;
-
-    // Clear background densities to 0 before processing all objects
-    vector<float> zeroDensities(gridSize, 0.0f);
+    // Clear background densities to 0 and collisions to -1 before processing all objects.
+    // This is done on the GPU, because it runs continuously while the objects rotate
+    const float zeroDensity = 0.0f;
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, backgroundDensitiesSSBO);
-    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, gridSize * sizeof(float), zeroDensities.data());
+    glClearBufferData(GL_SHADER_STORAGE_BUFFER, GL_R32F, GL_RED, GL_FLOAT, &zeroDensity);
 
-    vector<int> negOneCollisions(gridSize, -1);
+    const int noCollision = -1;
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, backgroundCollisionsSSBO);
-    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, gridSize * sizeof(int), negOneCollisions.data());
+    glClearBufferData(GL_SHADER_STORAGE_BUFFER, GL_R32I, GL_RED_INTEGER, GL_INT, &noCollision);
 
     glm::vec3 bgGridMin(-x_grid_max, -y_grid_max, -z_grid_max);
     glm::vec3 bgGridMax(x_grid_max, y_grid_max, z_grid_max);
@@ -3452,6 +3452,10 @@ void get_background_points_GPU(std::vector<voxel_object>& objects) {
     GLuint groupsX = (x_res + 7) / 8;
     GLuint groupsY = (y_res + 7) / 8;
     GLuint groupsZ = (z_res + 7) / 8;
+
+    // Each object gets its own range of collision indices, so that a hit
+    // can be traced back to the object that it belongs to
+    size_t collisionIndexOffset = 0;
 
     // Process each voxel object - results are accumulated (union of all obstacles)
     for (size_t objIdx = 0; objIdx < objects.size(); objIdx++) {
@@ -3469,6 +3473,10 @@ void get_background_points_GPU(std::vector<voxel_object>& objects) {
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpuData.voGridCellsSSBO);
 
         // Set uniforms
+        v.collision_index_offset = collisionIndexOffset;
+        collisionIndexOffset += v.voxel_centres.size();
+        glUniform1i(glGetUniformLocation(computeProgram, "collisionIndexOffset"), static_cast<GLint>(v.collision_index_offset));
+
         glm::mat4 invModel = glm::inverse(v.model_matrix);
         glUniformMatrix4fv(glGetUniformLocation(computeProgram, "invModelMatrix"), 1, GL_FALSE, glm::value_ptr(invModel));
 
@@ -3856,7 +3864,27 @@ float GLOBAL_TIME = 0;
 
 
 
+// Continuously rotate all voxel objects, at a speed that does not depend on the frame rate.
+// This moves the rendered mesh only. The fluid obstacles are updated in idle_func()
+void rotate_voxel_objects(void) {
+    static float lastTime = glutGet(GLUT_ELAPSED_TIME) / 1000.0f;
+
+    float currentTime = glutGet(GLUT_ELAPSED_TIME) / 1000.0f;
+    float frameDelta = currentTime - lastTime;
+    lastTime = currentTime;
+
+    for (size_t i = 0; i < voxel_objects.size(); i++) {
+        // Wrap the angle, so that it does not lose precision over time
+        voxel_objects[i].u = fmodf(voxel_objects[i].u + voxel_rotation_speed * frameDelta, uv_pi_2);
+        update_model_matrix(voxel_objects[i], voxelFiles[i].location);
+    }
+
+    updateTriangleBuffer(voxel_objects);
+}
+
 void idle_func(void) {
+    rotate_voxel_objects();
+
     if (fluidSimEnabled && fluidInitialized) {
         static float accumulator = 0.0f;
         static float lastTime = glutGet(GLUT_ELAPSED_TIME) / 1000.0f;
@@ -3869,6 +3897,10 @@ void idle_func(void) {
 
         // Optional: Cap accumulator to prevent spiral of death if FPS drops too low
         if (accumulator > 0.2f) accumulator = 0.2f;  // Max ~6 steps per frame
+
+        // Move the fluid obstacles to match the rotated objects, if the fluid is about to step
+        if (accumulator >= fluidParams.dt)
+            get_background_points_GPU(voxel_objects);
 
         while (accumulator >= fluidParams.dt) {
             stepFluidSimulation();
@@ -4111,26 +4143,19 @@ void keyboard_func(unsigned char key, int x, int y)
 
     case 'o':
     {
-        // Assuming you want to operate on a specifi c voxel object, e.g., voxel_objects[0]
-        voxel_object& vo = voxel_objects[0];  // or whichever object you want to transform
-
-        vo.u += 0.1f;
-        vo.model_matrix = glm::mat4(1.0f);
-
-        vo.model_matrix = glm::translate(vo.model_matrix, voxelFiles[0].location);
-
-        vo.model_matrix = glm::rotate(vo.model_matrix, vo.u, glm::vec3(0.0f, 1.0f, 0.0f));
-        vo.model_matrix = glm::rotate(vo.model_matrix, vo.v, glm::vec3(1.0f, 0.0f, 0.0f));
+        // Rotate all voxel objects
+        for (size_t i = 0; i < voxel_objects.size(); i++)
+        {
+            voxel_objects[i].u += 0.1f;
+            update_model_matrix(voxel_objects[i], voxelFiles[i].location);
+        }
 
         std::chrono::high_resolution_clock::time_point start = std::chrono::high_resolution_clock::now();
         get_background_points_GPU(voxel_objects);
         updateTriangleBuffer(voxel_objects);
-
-        //        updateSurfacePointsForRendering(vo);
         std::chrono::high_resolution_clock::time_point end = std::chrono::high_resolution_clock::now();
         std::chrono::duration<float, std::milli> elapsed = end - start;
         cout << "GPU compute time: " << elapsed.count() << " ms" << endl;
-
 
         break;
     }
@@ -4415,9 +4440,10 @@ int main(int argc, char** argv)
     for (size_t i = 0; i < voxelFiles.size(); i++) {
         cout << "Loading voxel file: " << voxelFiles[i].filename << endl;
 
-        // Set up model matrix with location
-        voxel_objects[i].model_matrix = glm::mat4(1.0f);
-        voxel_objects[i].model_matrix = glm::translate(voxel_objects[i].model_matrix, voxelFiles[i].location);
+        // Set up model matrix with location and rotation
+        voxel_objects[i].u = voxelFiles[i].u;
+        voxel_objects[i].v = voxelFiles[i].v;
+        update_model_matrix(voxel_objects[i], voxelFiles[i].location);
 
         // Load voxel data
         if (!get_voxels(voxelFiles[i].filename.c_str(), voxel_objects[i])) {
